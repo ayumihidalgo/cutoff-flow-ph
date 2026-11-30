@@ -68,7 +68,7 @@ export default function Auth({ recovery, onDone }: { recovery: boolean; onDone: 
 
   return (
     <main className="auth">
-      <form className="card" onSubmit={submit} style={{ gridTemplateColumns: '1fr', margin: 0 }}>
+      <form className="card" onSubmit={submit}>
         <div className="logo-mark" aria-hidden="true">💸</div>
         <div><h1 style={{ fontSize: '1.6rem' }}>{title}</h1><p className="soft" style={{ margin: '4px 0 0', fontSize: '.9rem' }}>{sub}</p></div>
         {mode !== 'reset' && (

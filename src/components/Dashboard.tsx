@@ -8,8 +8,8 @@ import {
 } from '@/lib/plan';
 
 const TABS = [
-  ['overview', 'Overview'], ['expenses', 'Expenses'], ['bills', 'Bills & debts'],
-  ['planner', 'Planner'], ['savings', 'Savings'], ['settings', 'Settings'],
+  ['overview', 'Overview', '📊'], ['expenses', 'Expenses', '🧾'], ['bills', 'Bills & debts', '💳'],
+  ['planner', 'Planner', '🗓️'], ['savings', 'Savings', '🌸'], ['settings', 'Settings', '⚙️'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
@@ -44,6 +44,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
+  const [menu, setMenu] = useState(false);
   const [idle, setIdle] = useState(10);
   const [today] = useState(() => toISO(new Date()));
   const [cat, setCat] = useState<CatKey>('household');
@@ -70,6 +71,16 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
     window.addEventListener('hashchange', read);
     return () => window.removeEventListener('hashchange', read);
   }, []);
+
+  // mobile drawer: Escape closes it, page doesn't scroll behind it, and it resets when the sidebar becomes permanent
+  useEffect(() => {
+    if (!menu) return;
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setMenu(false);
+    const size = () => window.innerWidth >= 1000 && setMenu(false);
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', key); window.addEventListener('resize', size);
+    return () => { document.body.style.overflow = ''; window.removeEventListener('keydown', key); window.removeEventListener('resize', size); };
+  }, [menu]);
 
   // sign out after inactivity
   useEffect(() => {
@@ -192,15 +203,25 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
   const fresh = n(s.salary_per_cutoff) === 0 && debts.length === 0;
 
   return (
-    <div className="wrap">
-      <nav className="top" aria-label="Main">
+    <div className="shell">
+      <header className="mbar">
+        <button className="ib menu-btn" aria-label="Open menu" aria-expanded={menu} aria-controls="sidebar" onClick={() => setMenu(true)}>☰</button>
         <div className="logo">💸 CutoffFlow PH</div>
-        <div className="tabs" role="tablist">
-          {TABS.map(([k, l]) => (
-            <button key={k} role="tab" className="tab-btn" aria-selected={tab === k} onClick={() => { window.location.hash = k; }}>{l}</button>
+      </header>
+      {menu && <div className="scrim" onClick={() => setMenu(false)} aria-hidden="true" />}
+      <aside id="sidebar" className={`side ${menu ? 'open' : ''}`} aria-label="Sidebar">
+        <div className="logo"><span>💸 CutoffFlow PH</span><button className="ib side-close" aria-label="Close menu" onClick={() => setMenu(false)}>✕</button></div>
+        <nav className="nav" aria-label="Main">
+          {TABS.map(([k, l, ic]) => (
+            <button key={k} className="nav-link" aria-current={tab === k ? 'page' : undefined} onClick={() => { window.location.hash = k; setMenu(false); }}><i aria-hidden="true">{ic}</i>{l}</button>
           ))}
+        </nav>
+        <div className="side-foot">
+          <div className="who">Signed in as<br /><b>{email}</b></div>
+          <button className="btn ghost" onClick={onSignOut}>Sign out</button>
         </div>
-      </nav>
+      </aside>
+      <div className="wrap">
 
       {tab === 'overview' && (
         <section className="sec">
@@ -235,7 +256,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
               </div>
               {plan.cuts.map((c, i) => (
                 <div key={c.date} className={`card sm ${c.endWallet < 0 ? 'pink' : c.borrowed > 0 ? 'cream' : 'mint'}`}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><div className="num" style={{ fontSize: '1.05rem' }}>{fmtDate(c.date)} cutoff</div>{i === plan.currentIdx && <span className="chip">now</span>}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}><div className="num" style={{ fontSize: '1.05rem' }}>{fmtDate(c.date)} cutoff</div>{i === plan.currentIdx && <span className="chip">now</span>}</div>
                   <Row l="Salary" v={`+${php(n(s.salary_per_cutoff))}`} />
                   {extras.filter((x) => plan.cutOf(x.received_on) === i && x.received_on < s.plan_end).map((x) => <Row key={x.id} l={x.source} v={`+${php(n(x.amount))}`} />)}
                   <Row l={c.status === 'future' ? 'Spending plan' : 'Spending (plan or actual)'} v={`−${php(c.spend)}`} />
@@ -258,7 +279,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
               <div style={{ display: 'grid', gap: 12, marginTop: 14 }}>
                 {CATS.map((c) => (
                   <div key={c.key}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '.88rem', fontWeight: 600 }}><span>{c.emoji} {c.label}</span><span className={cur.actual[c.key] > cur.budget[c.key] ? 'neg' : ''}>{php(cur.actual[c.key])} / {php(cur.budget[c.key])}</span></div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: '.88rem', fontWeight: 600 }}><span>{c.emoji} {c.label}</span><span className={cur.actual[c.key] > cur.budget[c.key] ? 'neg' : ''}>{php(cur.actual[c.key])} / {php(cur.budget[c.key])}</span></div>
                     <Bar a={cur.actual[c.key]} b={cur.budget[c.key]} />
                   </div>
                 ))}
@@ -266,16 +287,16 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
               <form onSubmit={addExpense}>
                 <div className="full chips">{CATS.map((c) => <button type="button" key={c.key} className={`chip ${cat === c.key ? 'on' : ''}`} aria-pressed={cat === c.key} onClick={() => setCat(c.key)}>{c.emoji} {c.label}</button>)}</div>
                 <input className="inp" type="number" step="0.01" min="0.01" placeholder="₱ Amount" aria-label="Amount" required value={ef.amount} onChange={(e) => setEf({ ...ef, amount: e.target.value })} />
-                <input className="inp" placeholder="What for?" aria-label="Note" value={ef.note} onChange={(e) => setEf({ ...ef, note: e.target.value })} />
                 <input className="inp" type="date" aria-label="Date" required value={ef.date} onChange={(e) => setEf({ ...ef, date: e.target.value })} />
-                <button className="btn" type="submit">+ Log it</button>
+                <input className="inp full" placeholder="What for?" aria-label="Note" value={ef.note} onChange={(e) => setEf({ ...ef, note: e.target.value })} />
+                <button className="btn full" type="submit">+ Log it</button>
               </form>
             </div>
             <div className="card"><h2>Spending by cutoff</h2><p className="tiny soft" style={{ margin: '2px 0 10px' }}>Actual vs budget for every cutoff</p>
               <div style={{ display: 'grid', gap: 10 }}>
                 {plan.cuts.map((c) => {
                   const a = CATS.reduce((t, k) => t + c.actual[k.key], 0), b = CATS.reduce((t, k) => t + c.budget[k.key], 0);
-                  return <div key={c.date}><div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '.85rem', fontWeight: 600 }}><span>{fmtDate(c.date)} cutoff <span className="tiny soft">{c.status === 'future' ? 'upcoming' : c.status === 'current' ? 'now' : 'closed'}</span></span><span className={a > b ? 'neg' : ''}>{php(a)} / {php(b)}</span></div><Bar a={a} b={b} /></div>;
+                  return <div key={c.date}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: '.85rem', fontWeight: 600 }}><span>{fmtDate(c.date)} cutoff <span className="tiny soft">{c.status === 'future' ? 'upcoming' : c.status === 'current' ? 'now' : 'closed'}</span></span><span className={a > b ? 'neg' : ''}>{php(a)} / {php(b)}</span></div><Bar a={a} b={b} /></div>;
                 })}
               </div>
             </div>
@@ -294,21 +315,21 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
           <p className="tiny soft" style={{ margin: '2px 0 8px' }}>Paid {php(debts.filter((d) => d.is_paid).reduce((t, d) => t + tot(d), 0))} · Still to pay {php(plan.unpaidTotal)}</p>
           {debts.length === 0 && <p className="soft" style={{ fontSize: '.88rem' }}>Nothing here yet. Add your first bill or debt below.</p>}
           {debts.map((d) => (
-            <div key={d.id} className="item">
+            <div key={d.id} className="item bill">
               <button className={`chk ${d.is_paid ? 'on' : ''}`} aria-label={d.is_paid ? 'Mark unpaid' : 'Mark paid'} onClick={() => togglePaid(d)}>{d.is_paid ? '✓' : ''}</button>
               <div className="grow"><b style={d.is_paid ? { textDecoration: 'line-through', color: 'var(--soft)' } : undefined}>{d.title}</b>
                 <span className="tiny soft"><span className="chip">{d.kind === 'debt' ? '💳 debt' : '🧾 bill'}</span> {!d.is_paid && d.due_date < today && <span className="chip late">overdue</span>} due {fmtDate(d.due_date)} · from {src(d)}</span></div>
-              <b className={d.is_paid ? 'pos' : 'neg'}>−{php(tot(d))}</b>
-              <button className="ib" aria-label="Edit amount" onClick={async () => {
+              <div className="end"><b className={d.is_paid ? 'pos' : 'neg'}>−{php(tot(d))}</b>
+              <span className="acts"><button className="ib" aria-label="Edit amount" onClick={async () => {
                 const v = window.prompt(`New amount for "${d.title}"`, String(d.amount)); const x = v === null ? NaN : parseFloat(v);
                 if (isNaN(x) || x < 0) return;
                 setDebts((p) => p.map((r) => (r.id === d.id ? { ...r, amount: x } : r)));
                 await supabase.from('debts').update({ amount: x }).eq('id', d.id);
               }}>✏️</button>
-              <Del label="Delete" onClick={() => remove('debts', d.id, setDebts)} />
+              <Del label="Delete" onClick={() => remove('debts', d.id, setDebts)} /></span></div>
             </div>
           ))}
-          <form onSubmit={addBill}>
+          <form className="f4" onSubmit={addBill}>
             <input className="inp full" placeholder="Bill or debt name" aria-label="Name" required value={bf.title} onChange={(e) => setBf({ ...bf, title: e.target.value })} />
             <input className="inp" type="date" aria-label="Due date" required value={bf.due} onChange={(e) => setBf({ ...bf, due: e.target.value })} />
             <input className="inp" type="number" step="0.01" min="0" placeholder="₱ Amount" aria-label="Amount" required value={bf.amount} onChange={(e) => setBf({ ...bf, amount: e.target.value })} />
@@ -330,7 +351,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
             <div className="card"><h2>Extra income</h2><p className="tiny soft" style={{ margin: '2px 0 0' }}>13th month, bonuses, side gigs. They count toward the plan on their date.</p>
               {extras.length === 0 && <p className="soft" style={{ fontSize: '.88rem', margin: '10px 0 0' }}>No extra income yet.</p>}
               {extras.map((x) => <div key={x.id} className="item"><span>💰</span><div className="grow"><b>{x.source}</b><span className="tiny soft">{fmtDate(x.received_on)}</span></div><b className="pos">+{php(n(x.amount))}</b><Del label="Delete income" onClick={() => remove('extra_income', x.id, setExtras)} /></div>)}
-              <form onSubmit={addExtra} style={{ gridTemplateColumns: '1fr 1fr' }}>
+              <form onSubmit={addExtra}>
                 <input className="inp" type="date" aria-label="Date" required value={xf.date} onChange={(e) => setXf({ ...xf, date: e.target.value })} />
                 <input className="inp" type="number" step="0.01" min="0.01" placeholder="₱ Amount" aria-label="Amount" required value={xf.amount} onChange={(e) => setXf({ ...xf, amount: e.target.value })} />
                 <input className="inp full" placeholder="Source (e.g. 13th month)" aria-label="Source" required value={xf.source} onChange={(e) => setXf({ ...xf, source: e.target.value })} />
@@ -351,12 +372,12 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
             {goals.length === 0 && <p className="soft" style={{ fontSize: '.88rem' }}>No goals yet. Add one below.</p>}
             {goals.map((g) => { const pc = Math.min(100, (n(g.saved) / (n(g.target) || 1)) * 100); return (
               <div key={g.id} style={{ padding: '10px 0', borderTop: '1px solid var(--line)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}><b>{g.name}</b><span style={{ fontSize: '.85rem', fontWeight: 600 }}>{php(n(g.saved))} / {php(n(g.target))}</span></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}><b>{g.name}</b><span style={{ fontSize: '.85rem', fontWeight: 600 }}>{php(n(g.saved))} / {php(n(g.target))}</span></div>
                 <div className="bar"><i style={{ width: `${pc}%` }} /></div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="tiny soft">{Math.round(pc)}% there</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span className="tiny soft">{Math.round(pc)}% there</span>
                   <span><button className="chip" onClick={() => topUp(g, 500)}>+500</button> <button className="chip" onClick={() => topUp(g, 1000)}>+1,000</button> <Del label="Delete goal" onClick={() => remove('goals', g.id, setGoals)} /></span></div>
               </div>); })}
-            <form onSubmit={addGoal} style={{ gridTemplateColumns: '1fr 1fr auto' }}>
+            <form className="f3" onSubmit={addGoal}>
               <input className="inp" placeholder="Goal name" aria-label="Goal name" required value={gf.name} onChange={(e) => setGf({ ...gf, name: e.target.value })} />
               <input className="inp" type="number" min="1" placeholder="₱ Target" aria-label="Target" required value={gf.target} onChange={(e) => setGf({ ...gf, target: e.target.value })} />
               <button className="btn" type="submit">+ Add</button>
@@ -372,7 +393,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
       {tab === 'settings' && (
         <section className="sec">
           <div className="card"><h2 style={{ marginBottom: 14 }}>Plan setup</h2>
-            <div className="setup">
+            <div className="setup pair">
               <Money label="Salary per cutoff" value={n(s.salary_per_cutoff)} onCommit={(v) => setSetting('salary_per_cutoff', v)} />
               <Money label="Cash on hand today" value={n(s.cash_on_hand)} onCommit={(v) => setSetting('cash_on_hand', v)} />
               <Money label="Bank 1 time deposit" value={n(s.bank1_td)} onCommit={(v) => setSetting('bank1_td', v)} />
@@ -383,9 +404,9 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
               <label className="field">Plan starts<input type="date" value={s.plan_start} onChange={(e) => e.target.value && setSetting('plan_start', e.target.value)} /></label>
               <label className="field">Plan ends<input type="date" value={s.plan_end} onChange={(e) => e.target.value && setSetting('plan_end', e.target.value)} /></label>
             </div>
-            <div className="setup" style={{ marginTop: 18 }}>
+            <div className="setup sl" style={{ marginTop: 18 }}>
               {CATS.filter((c) => c.field).map((c) => (
-                <label key={c.key} className="field"><span style={{ display: 'flex', justifyContent: 'space-between' }}>{c.emoji} {c.label} per cutoff <span>{php(n(s[c.field!]))}</span></span>
+                <label key={c.key} className="field"><span style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>{c.emoji} {c.label} per cutoff <span>{php(n(s[c.field!]))}</span></span>
                   <input type="range" min={0} max={10000} step={100} value={n(s[c.field!])} onChange={(e) => setSetting(c.field!, Number(e.target.value), 200)} /></label>
               ))}
             </div>
@@ -403,6 +424,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
         </section>
       )}
       {toast && <div className="toast show" role="status">{toast}</div>}
+      </div>
     </div>
   );
 }
