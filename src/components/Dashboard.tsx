@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import Assistant from '@/components/Assistant';
+import { buildSnapshot } from '@/lib/snapshot';
 import {
   BudgetSettings, CATS, CatKey, Cutoff, DebtItem, Expense, ExtraIncome, Goal,
   buildPlan, daysBetween, fmtDate, n, php, toISO,
@@ -45,6 +47,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
   const [toast, setToast] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
   const [menu, setMenu] = useState(false);
+  const [chat, setChat] = useState(false);
   const [idle, setIdle] = useState(10);
   const [today] = useState(() => toISO(new Date()));
   const [cat, setCat] = useState<CatKey>('household');
@@ -52,14 +55,8 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
   const [bf, setBf] = useState({ title: '', due: today, amount: '', buffer: '', kind: 'debt' as 'debt' | 'bill' });
   const [xf, setXf] = useState({ date: today, amount: '', source: '' });
   const [gf, setGf] = useState({ name: '', target: '' });
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const settingTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const say = useCallback((m: string) => {
-    setToast(m);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 2400);
-  }, []);
+  const say = (m: string) => { setToast(m); setTimeout(() => setToast(''), 2200); };
 
   // tabs live in the URL hash so Back/Forward move between tabs
   useEffect(() => {
@@ -100,7 +97,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
       supabase.from('debts').select('*').order('due_date'),
       supabase.from('expenses').select('*').order('spent_on', { ascending: false }),
       supabase.from('extra_income').select('*').order('received_on'),
-      supabase.from('goals').select('*'),
+      supabase.from('goals').select('*').order('created_at' as never, { ascending: true }),
     ]);
     const err = e1 || d.error || x.error || i.error || g.error;
     if (err) setError(err.message);
@@ -111,20 +108,10 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
 
   const plan = useMemo(() => (s ? buildPlan(s, debts, expenses, extras, today) : null), [s, debts, expenses, extras, today]);
 
-  const persistSetting = useCallback(async (id: string, f: keyof BudgetSettings, v: number | string) => {
-    const { error: er } = await supabase.from('budget_settings').update({ [f]: v, updated_at: new Date().toISOString() }).eq('id', id);
-    if (er) say('Could not save setting');
-  }, [say]);
-
-  const setSetting = (f: keyof BudgetSettings, v: number | string, debounceMs = 0) => {
+  const setSetting = async (f: keyof BudgetSettings, v: number | string) => {
     if (!s) return;
     setS({ ...s, [f]: v });
-    if (settingTimers.current[f]) clearTimeout(settingTimers.current[f]);
-    if (debounceMs > 0) {
-      settingTimers.current[f] = setTimeout(() => persistSetting(s.id, f, v), debounceMs);
-    } else {
-      void persistSetting(s.id, f, v);
-    }
+    await supabase.from('budget_settings').update({ [f]: v, updated_at: new Date().toISOString() }).eq('id', s.id);
   };
   const togglePaid = async (d: DebtItem) => {
     setDebts((p) => p.map((x) => (x.id === d.id ? { ...x, is_paid: !d.is_paid } : x)));
@@ -216,6 +203,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
             <button key={k} className="nav-link" aria-current={tab === k ? 'page' : undefined} onClick={() => { window.location.hash = k; setMenu(false); }}><i aria-hidden="true">{ic}</i>{l}</button>
           ))}
         </nav>
+        <button className="nav-link ai-link" onClick={() => { setChat(true); setMenu(false); }}><i aria-hidden="true">✨</i>Ask assistant</button>
         <div className="side-foot">
           <div className="who">Signed in as<br /><b>{email}</b></div>
           <button className="btn ghost" onClick={onSignOut}>Sign out</button>
@@ -407,7 +395,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
             <div className="setup sl" style={{ marginTop: 18 }}>
               {CATS.filter((c) => c.field).map((c) => (
                 <label key={c.key} className="field"><span style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>{c.emoji} {c.label} per cutoff <span>{php(n(s[c.field!]))}</span></span>
-                  <input type="range" min={0} max={10000} step={100} value={n(s[c.field!])} onChange={(e) => setSetting(c.field!, Number(e.target.value), 200)} /></label>
+                  <input type="range" min={0} max={10000} step={100} value={n(s[c.field!])} onChange={(e) => setSetting(c.field!, Number(e.target.value))} /></label>
               ))}
             </div>
             <p className="tiny soft" style={{ margin: '14px 0 0' }}>Paydays before the end date count toward the plan. Day 30 becomes the last day in shorter months.</p>
@@ -425,6 +413,12 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
       )}
       {toast && <div className="toast show" role="status">{toast}</div>}
       </div>
+      <Assistant open={chat} setOpen={setChat} tab={tab} tabLabel={TABS.find((t) => t[0] === tab)?.[1] ?? 'Overview'}
+        getSnapshot={() => buildSnapshot({
+          s, debts, expenses, extras, goals, plan, today, tabLabel: TABS.find((t) => t[0] === tab)?.[1] ?? 'Overview',
+          status: { label, message: msg }, remaining, daysLeft, safe, debtTotal, debtPaid,
+          lastDebtDue: lastDebt?.due_date ?? null, fits: fits ? { title: fits.title, total: tot(fits) } : null,
+        })} />
     </div>
   );
 }

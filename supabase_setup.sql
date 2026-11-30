@@ -53,8 +53,7 @@ ALTER TABLE expenses
 ALTER TABLE extra_income
   ADD COLUMN IF NOT EXISTS received_on DATE NOT NULL DEFAULT CURRENT_DATE,
   ADD COLUMN IF NOT EXISTS amount NUMERIC(10,2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '',
-  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+  ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
 ALTER TABLE goals
   ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS target NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -83,9 +82,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS budget_settings_one_per_user ON budget_setting
 DO $$ DECLARE uid UUID := (SELECT id FROM auth.users WHERE email = 'you@example.com');
 BEGIN
   IF uid IS NOT NULL THEN
-    IF EXISTS (SELECT 1 FROM budget_settings WHERE user_id IS NULL) THEN
-      DELETE FROM budget_settings WHERE user_id = uid AND salary_per_cutoff = 0 AND cash_on_hand = 0 AND bank1_td = 0 AND bank2_savings = 0 AND bank2_td = 0;
-    END IF;
     UPDATE budget_settings SET user_id = uid WHERE user_id IS NULL;
     UPDATE debts           SET user_id = uid WHERE user_id IS NULL;
     UPDATE expenses        SET user_id = uid WHERE user_id IS NULL;

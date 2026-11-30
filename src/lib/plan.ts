@@ -52,7 +52,8 @@ export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) -
 export const fmtDate = (s: string) => {
   if (!s) return '—';
   const d = new Date(s + 'T00:00:00');
-  return Number.isNaN(d.getTime()) ? s : d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
+  if (isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
 };
 
 export interface Cutoff {
@@ -90,20 +91,16 @@ export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expens
     treats: n(s.wants_per_cutoff),
     other: 0,
   };
-  const d1 = Math.min(31, Math.max(1, n(s.pay_day_1) || 15));
-  const d2 = Math.min(31, Math.max(1, n(s.pay_day_2) || 30));
-  const days = [...new Set([d1, d2])].sort((a, b) => a - b);
+  const days = [...new Set([n(s.pay_day_1), n(s.pay_day_2)])].sort((a, b) => a - b);
   const dates: string[] = [];
   const first = new Date(s.plan_start + 'T00:00:00');
-  if (!Number.isNaN(first.getTime()) && /^\d{4}-\d{2}-\d{2}$/.test(s.plan_end) && s.plan_start < s.plan_end) {
-    for (let i = 0; i < 48; i++) {
-      const base = new Date(first.getFullYear(), first.getMonth() + i, 1);
-      if (toISO(base) >= s.plan_end) break;
-      const dim = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
-      for (const d of days) {
-        const iso = toISO(new Date(base.getFullYear(), base.getMonth(), Math.min(d, dim)));
-        if (iso >= s.plan_start && iso < s.plan_end) dates.push(iso);
-      }
+  for (let i = 0; i < 48; i++) {
+    const base = new Date(first.getFullYear(), first.getMonth() + i, 1);
+    if (toISO(base) >= s.plan_end) break;
+    const dim = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+    for (const d of days) {
+      const iso = toISO(new Date(base.getFullYear(), base.getMonth(), Math.min(d, dim)));
+      if (iso >= s.plan_start && iso < s.plan_end) dates.push(iso);
     }
   }
 
