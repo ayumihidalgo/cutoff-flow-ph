@@ -33,6 +33,9 @@ export interface Expense {
   note: string | null;
 }
 
+export interface ExtraIncome { id: string; received_on: string; amount: number; source: string }
+export interface Goal { id: string; name: string; target: number; saved: number }
+
 export const CATS: { key: CatKey; label: string; emoji: string; field: keyof BudgetSettings | null }[] = [
   { key: 'household', label: 'Household', emoji: '🏠', field: 'household_per_cutoff' },
   { key: 'transpo', label: 'Transpo & meals', emoji: '🚌', field: 'transpo_per_cutoff' },
@@ -51,41 +54,6 @@ export const fmtDate = (s: string) => {
   const d = new Date(s + 'T00:00:00');
   return Number.isNaN(d.getTime()) ? s : d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
 };
-
-export const DEFAULT_PLAN_START = '2026-11-30';
-export const DEFAULT_PLAN_END = '2027-02-28';
-
-export function normalizeSettings(raw: Partial<BudgetSettings> & { id: string }): BudgetSettings {
-  return {
-    id: raw.id,
-    salary_per_cutoff: n(raw.salary_per_cutoff ?? 8200),
-    household_per_cutoff: n(raw.household_per_cutoff ?? 3500),
-    transpo_per_cutoff: n(raw.transpo_per_cutoff ?? 1500),
-    wants_per_cutoff: n(raw.wants_per_cutoff ?? 0),
-    cash_on_hand: n(raw.cash_on_hand ?? 6000),
-    bank1_td: n(raw.bank1_td ?? 14870),
-    bank2_savings: n(raw.bank2_savings ?? 8500),
-    bank2_td: n(raw.bank2_td ?? 30000),
-    pay_day_1: Math.min(31, Math.max(1, n(raw.pay_day_1 ?? 15) || 15)),
-    pay_day_2: Math.min(31, Math.max(1, n(raw.pay_day_2 ?? 30) || 30)),
-    plan_start: raw.plan_start || DEFAULT_PLAN_START,
-    plan_end: raw.plan_end || DEFAULT_PLAN_END,
-  };
-}
-
-export function normalizeDebt(raw: Partial<DebtItem> & Pick<DebtItem, 'id' | 'title' | 'due_date' | 'amount'>): DebtItem {
-  const inferredKind: 'debt' | 'bill' = /monthly bill/i.test(raw.title) ? 'bill' : 'debt';
-  return {
-    id: raw.id,
-    title: raw.title,
-    due_date: raw.due_date,
-    amount: n(raw.amount),
-    unposted_buffer: n(raw.unposted_buffer),
-    cutoff_source: raw.cutoff_source || 'auto',
-    is_paid: Boolean(raw.is_paid),
-    kind: raw.kind === 'bill' || raw.kind === 'debt' ? raw.kind : inferredKind,
-  };
-}
 
 export interface Cutoff {
   date: string;
@@ -106,6 +74,8 @@ export interface Plan {
   shortfalls: { date: string; title: string; amount: number; fix: number }[];
   lowest: { amount: number; date: string } | null;
   currentIdx: number;
+  cutOf: (iso: string) => number;
+  extraTotal: number;
   totalSalary: number;
   totalSpend: number;
   unpaidTotal: number;
@@ -113,34 +83,32 @@ export interface Plan {
   reserves: number;
 }
 
-export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expense[], today: string): Plan {
+export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expense[], extras: ExtraIncome[], today: string): Plan {
   const bud: Record<CatKey, number> = {
     household: n(s.household_per_cutoff),
     transpo: n(s.transpo_per_cutoff),
     treats: n(s.wants_per_cutoff),
     other: 0,
   };
-  const planStart = /^\d{4}-\d{2}-\d{2}$/.test(s.plan_start) ? s.plan_start : DEFAULT_PLAN_START;
-  const planEnd = /^\d{4}-\d{2}-\d{2}$/.test(s.plan_end) ? s.plan_end : DEFAULT_PLAN_END;
   const d1 = Math.min(31, Math.max(1, n(s.pay_day_1) || 15));
   const d2 = Math.min(31, Math.max(1, n(s.pay_day_2) || 30));
   const days = [...new Set([d1, d2])].sort((a, b) => a - b);
   const dates: string[] = [];
-  const first = new Date(planStart + 'T00:00:00');
-  if (!Number.isNaN(first.getTime()) && planStart < planEnd) {
+  const first = new Date(s.plan_start + 'T00:00:00');
+  if (!Number.isNaN(first.getTime()) && /^\d{4}-\d{2}-\d{2}$/.test(s.plan_end) && s.plan_start < s.plan_end) {
     for (let i = 0; i < 48; i++) {
       const base = new Date(first.getFullYear(), first.getMonth() + i, 1);
-      if (toISO(base) >= planEnd) break;
+      if (toISO(base) >= s.plan_end) break;
       const dim = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
       for (const d of days) {
         const iso = toISO(new Date(base.getFullYear(), base.getMonth(), Math.min(d, dim)));
-        if (iso >= planStart && iso < planEnd) dates.push(iso);
+        if (iso >= s.plan_start && iso < s.plan_end) dates.push(iso);
       }
     }
   }
 
   const cuts: Cutoff[] = dates.map((date, i) => {
-    const end = dates[i + 1] ?? planEnd;
+    const end = dates[i + 1] ?? s.plan_end;
     const actual: Record<CatKey, number> = { household: 0, transpo: 0, treats: 0, other: 0 };
     expenses.forEach((e) => {
       if (e.spent_on >= date && e.spent_on < end) actual[e.category] += n(e.amount);
@@ -166,9 +134,11 @@ export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expens
   // Walk the calendar: paydays add salary minus the spending plan, bills take cash,
   // and any gap is floated from Bank 2 savings and repaid on the next payday.
   const fundedBy: Record<string, number> = {};
-  type Ev = { date: string; pay: boolean; debt?: DebtItem; cut?: number };
+  type Ev = { date: string; pay: boolean; debt?: DebtItem; cut?: number; extra?: ExtraIncome };
+  const xs = extras.filter((x) => x.received_on >= s.plan_start && x.received_on < s.plan_end);
   const events: Ev[] = [
     ...cuts.map((c, i) => ({ date: c.date, pay: true, cut: i })),
+    ...xs.map((x) => ({ date: x.received_on, pay: true, extra: x })),
     ...debts.map((d) => {
       fundedBy[d.id] = idxFor(d.due_date);
       return { date: d.due_date, pay: false, debt: d };
@@ -185,7 +155,9 @@ export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expens
 
   for (const ev of events) {
     let title = 'Spending plan';
-    if (ev.pay && ev.cut !== undefined) {
+    if (ev.extra) {
+      wallet += n(ev.extra.amount);
+    } else if (ev.pay && ev.cut !== undefined) {
       wallet += salary - cuts[ev.cut].spend;
       if (floatOut > 0) {
         wallet -= floatOut;
@@ -216,12 +188,13 @@ export function buildPlan(s: BudgetSettings, debts: DebtItem[], expenses: Expens
   }
 
   const totalSalary = salary * cuts.length;
+  const extraTotal = xs.reduce((t, x) => t + n(x.amount), 0);
   const totalSpend = cuts.reduce((t, c) => t + c.spend, 0);
   const unpaidTotal = debts.filter((d) => !d.is_paid).reduce((t, d) => t + n(d.amount) + n(d.unposted_buffer), 0);
   const currentIdx = Math.max(0, cuts.map((c) => c.status).lastIndexOf('current'));
   return {
-    cuts, fundedBy, floats, shortfalls, lowest, currentIdx, totalSalary, totalSpend, unpaidTotal,
-    netNew: n(s.cash_on_hand) + totalSalary - totalSpend - unpaidTotal,
+    cuts, fundedBy, floats, cutOf: idxFor, extraTotal, shortfalls, lowest, currentIdx, totalSalary, totalSpend, unpaidTotal,
+    netNew: n(s.cash_on_hand) + totalSalary + extraTotal - totalSpend - unpaidTotal,
     reserves: n(s.bank1_td) + n(s.bank2_savings) + n(s.bank2_td),
   };
 }
