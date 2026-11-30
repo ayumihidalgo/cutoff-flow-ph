@@ -1,421 +1,426 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { AlertTriangle, Check, HandCoins, Lock, Pencil, PiggyBank, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import {
-  CheckCircle2,
-  Circle,
-  Lock,
-  Plus,
-  Trash2,
-  Wallet,
-  ArrowUpRight,
-  ArrowDownRight,
-  RefreshCw,
-  ShieldCheck,
-} from 'lucide-react';
+  BudgetSettings, CATS, CatKey, DebtItem, Expense, buildPlan, daysBetween, fmtDate, n, normalizeDebt, normalizeSettings, php, toISO,
+} from '@/lib/plan';
 
-interface BudgetSettings {
-  id: string;
-  salary_per_cutoff: number;
-  household_per_cutoff: number;
-  transpo_per_cutoff: number;
-  cash_on_hand: number;
-  bank1_td: number;
-  bank2_savings: number;
-  bank2_td: number;
+function isMissingTableOrCol(err: { code?: string; message?: string } | null | undefined) {
+  if (!err) return false;
+  return (
+    err.code === 'PGRST205' ||
+    err.code === 'PGRST204' ||
+    err.code === '42P01' ||
+    err.code === '42703' ||
+    /schema cache|does not exist|Could not find the/i.test(err.message ?? '')
+  );
 }
 
-interface DebtItem {
-  id: string;
-  title: string;
-  due_date: string;
-  amount: number;
-  unposted_buffer: number;
-  cutoff_source: string;
-  is_paid: boolean;
+function Money({ label, value, onCommit, step = 1 }: { label: string; value: number; onCommit: (v: number) => void; step?: number }) {
+  const [v, setV] = useState(String(value));
+  useEffect(() => setV(String(value)), [value]);
+  return (
+    <label className="field">
+      {label}
+      <input
+        type="number" inputMode="decimal" step={step} value={v}
+        onChange={(e) => setV(e.target.value)}
+        onBlur={() => {
+          const x = parseFloat(v);
+          if (!isNaN(x) && x !== value) onCommit(x); else setV(String(value));
+        }}
+      />
+    </label>
+  );
 }
 
-const php = (val: number) =>
-  new Intl.NumberFormat('en-PH', {
-    style: 'currency',
-    currency: 'PHP',
-    minimumFractionDigits: 2,
-  }).format(val);
-
-export default function CutoffFlowDashboard() {
+export default function Dashboard() {
   const [settings, setSettings] = useState<BudgetSettings | null>(null);
   const [debts, setDebts] = useState<DebtItem[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [needsMigration, setNeedsMigration] = useState(false);
+  const [toast, setToast] = useState('');
+  const [today] = useState(() => toISO(new Date()));
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settingTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
-  const [newTitle, setNewTitle] = useState('');
-  const [newDueDate, setNewDueDate] = useState('2027-02-15');
-  const [newAmount, setNewAmount] = useState('');
-  const [newCutoffSource, setNewCutoffSource] = useState('Feb 15 Cutoff');
+  const [bill, setBill] = useState({ title: '', due: today, amount: '', buffer: '', kind: 'debt' as 'debt' | 'bill' });
+  const [exp, setExp] = useState({ amount: '', cat: 'household' as CatKey, note: '', date: today });
 
-  const fetchData = async () => {
-    setLoading(true);
-    const [{ data: settingsData }, { data: debtsData }] = await Promise.all([
-      supabase.from('budget_settings').select('*').eq('profile_key', 'default').single(),
-      supabase.from('debts').select('*').order('due_date', { ascending: true }),
-    ]);
-
-    if (settingsData) setSettings(settingsData);
-    if (debtsData) setDebts(debtsData);
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    fetchData();
+  const say = useCallback((m: string) => {
+    setToast(m);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 2800);
   }, []);
 
-  const toggleDebtPaid = async (debt: DebtItem) => {
-    const updatedStatus = !debt.is_paid;
-    setDebts((prev) =>
-      prev.map((d) => (d.id === debt.id ? { ...d, is_paid: updatedStatus } : d))
-    );
-    await supabase.from('debts').update({ is_paid: updatedStatus }).eq('id', debt.id);
-  };
-
-  const addDebt = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle || !newAmount) return;
-    setSaving(true);
-    const { data, error } = await supabase
-      .from('debts')
-      .insert({
-        title: newTitle,
-        due_date: newDueDate,
-        amount: parseFloat(newAmount),
-        unposted_buffer: 0,
-        cutoff_source: newCutoffSource,
-        is_paid: false,
-      })
-      .select()
-      .single();
-
-    if (!error && data) {
-      setDebts((prev) =>
-        [...prev, data].sort((a, b) => a.due_date.localeCompare(b.due_date))
-      );
-      setNewTitle('');
-      setNewAmount('');
+  const load = useCallback(async () => {
+    setLoading(true);
+    const [s, d, e] = await Promise.all([
+      supabase.from('budget_settings').select('*').eq('profile_key', 'default').single(),
+      supabase.from('debts').select('*').order('due_date', { ascending: true }),
+      supabase.from('expenses').select('*').order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
+    ]);
+    const expMissing = isMissingTableOrCol(e.error);
+    const err = s.error || d.error || (expMissing ? null : e.error);
+    if (err || !s.data) {
+      setError(err?.message || 'Could not load budget_settings');
+    } else {
+      const sRaw = s.data as Partial<BudgetSettings> & { id: string };
+      const dRaw = (d.data ?? []) as (Partial<DebtItem> & Pick<DebtItem, 'id' | 'title' | 'due_date' | 'amount'>)[];
+      const v2ColsMissing =
+        sRaw.plan_start === undefined ||
+        sRaw.plan_end === undefined ||
+        sRaw.pay_day_1 === undefined ||
+        sRaw.wants_per_cutoff === undefined ||
+        dRaw.some((x) => x.kind === undefined);
+      setNeedsMigration(expMissing || v2ColsMissing);
+      setError('');
+      setSettings(normalizeSettings(sRaw));
+      setDebts(dRaw.map(normalizeDebt));
+      setExpenses(expMissing ? [] : (e.data ?? []));
     }
-    setSaving(false);
-  };
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
-  const deleteDebt = async (id: string) => {
-    setDebts((prev) => prev.filter((d) => d.id !== id));
-    await supabase.from('debts').delete().eq('id', id);
-  };
+  const plan = useMemo(() => (settings ? buildPlan(settings, debts, expenses, today) : null), [settings, debts, expenses, today]);
 
-  const updateAllowance = async (field: keyof BudgetSettings, value: number) => {
+  const persistSetting = useCallback(async (id: string, field: keyof BudgetSettings, value: number | string) => {
+    const { error: er } = await supabase
+      .from('budget_settings')
+      .update({ [field]: value, updated_at: new Date().toISOString() })
+      .eq('id', id);
+    if (er) {
+      say(isMissingTableOrCol(er) ? 'Run supabase_setup.sql to save v2 settings' : `Could not save ${field}`);
+    }
+  }, [say]);
+
+  const setSetting = (field: keyof BudgetSettings, value: number | string, debounceMs = 0) => {
     if (!settings) return;
-    const updated = { ...settings, [field]: value };
-    setSettings(updated);
-    await supabase.from('budget_settings').update({ [field]: value }).eq('id', settings.id);
+    setSettings({ ...settings, [field]: value });
+    if (settingTimers.current[field]) clearTimeout(settingTimers.current[field]);
+    if (debounceMs > 0) {
+      settingTimers.current[field] = setTimeout(() => persistSetting(settings.id, field, value), debounceMs);
+    } else {
+      void persistSetting(settings.id, field, value);
+    }
+  };
+  const togglePaid = async (d: DebtItem) => {
+    const nextPaid = !d.is_paid;
+    setDebts((p) => p.map((x) => (x.id === d.id ? { ...x, is_paid: nextPaid } : x)));
+    if (nextPaid) say(`Paid ${d.title} 🎉`);
+    const { error: er } = await supabase.from('debts').update({ is_paid: nextPaid }).eq('id', d.id);
+    if (er) {
+      setDebts((p) => p.map((x) => (x.id === d.id ? { ...x, is_paid: d.is_paid } : x)));
+      say('Could not update payment status');
+    }
+  };
+  const editAmount = async (d: DebtItem) => {
+    const v = window.prompt(`New amount for "${d.title}"`, String(d.amount));
+    const x = v === null ? NaN : parseFloat(v);
+    if (isNaN(x) || x < 0) return;
+    setDebts((p) => p.map((r) => (r.id === d.id ? { ...r, amount: x } : r)));
+    const { error: er } = await supabase.from('debts').update({ amount: x }).eq('id', d.id);
+    if (er) {
+      setDebts((p) => p.map((r) => (r.id === d.id ? { ...r, amount: d.amount } : r)));
+      say('Could not update amount');
+    }
+  };
+  const delDebt = async (id: string) => {
+    const prev = debts;
+    setDebts((p) => p.filter((x) => x.id !== id));
+    const { error: er } = await supabase.from('debts').delete().eq('id', id);
+    if (er) { setDebts(prev); say('Could not delete item'); }
+  };
+  const addBill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(bill.amount);
+    if (!bill.title.trim() || isNaN(amt) || amt < 0) return say('Enter a valid name and amount');
+    const payload = {
+      title: bill.title.trim(), due_date: bill.due, amount: amt,
+      unposted_buffer: parseFloat(bill.buffer) || 0, kind: bill.kind, cutoff_source: 'auto', is_paid: false,
+    };
+    let { data, error: er } = await supabase.from('debts').insert(payload).select().single();
+    if (er && isMissingTableOrCol(er)) {
+      const { kind: _kind, ...v1Payload } = payload;
+      void _kind;
+      ({ data, error: er } = await supabase.from('debts').insert(v1Payload).select().single());
+    }
+    if (er || !data) return say('Could not save that bill');
+    setDebts((p) => [...p, normalizeDebt({ ...data, kind: data.kind ?? bill.kind })].sort((a, b) => a.due_date.localeCompare(b.due_date)));
+    setBill({ ...bill, title: '', amount: '', buffer: '' });
+    say('Added to your plan ✨');
+  };
+  const addExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(exp.amount);
+    if (isNaN(amt) || amt <= 0) return say('Enter an amount above ₱0');
+    const { data, error: er } = await supabase.from('expenses').insert({
+      spent_on: exp.date, category: exp.cat, amount: amt, note: exp.note || null,
+    }).select().single();
+    if (er || !data) {
+      return say(isMissingTableOrCol(er) ? 'Run supabase_setup.sql first to log expenses' : 'Could not save that expense');
+    }
+    setExpenses((p) => [data, ...p].sort((a, b) => b.spent_on.localeCompare(a.spent_on)));
+    setExp({ ...exp, amount: '', note: '' });
+    say('Logged 🧾');
+  };
+  const delExpense = async (id: string) => {
+    const prev = expenses;
+    setExpenses((p) => p.filter((x) => x.id !== id));
+    const { error: er } = await supabase.from('expenses').delete().eq('id', id);
+    if (er) { setExpenses(prev); say('Could not delete expense'); }
   };
 
-  const summary = useMemo(() => {
-    if (!settings) return null;
-    const cutoffs = 6;
-    const totalSalary = Number(settings.salary_per_cutoff) * cutoffs;
-    const totalInflow = totalSalary + Number(settings.cash_on_hand);
-    const totalHousehold = Number(settings.household_per_cutoff) * cutoffs;
-    const totalTranspo = Number(settings.transpo_per_cutoff) * cutoffs;
-
-    const totalDebts = debts.reduce(
-      (sum, d) => sum + Number(d.amount) + Number(d.unposted_buffer),
-      0
-    );
-    const paidDebts = debts
-      .filter((d) => d.is_paid)
-      .reduce((sum, d) => sum + Number(d.amount) + Number(d.unposted_buffer), 0);
-
-    const totalOutflow = totalHousehold + totalTranspo + totalDebts;
-    const netNewSavings = totalInflow - totalOutflow;
-    const untouchedBankReserves =
-      Number(settings.bank1_td) +
-      Number(settings.bank2_savings) +
-      Number(settings.bank2_td);
-
-    return {
-      totalSalary,
-      totalInflow,
-      totalHousehold,
-      totalTranspo,
-      totalDebts,
-      paidDebts,
-      remainingDebts: totalDebts - paidDebts,
-      totalOutflow,
-      netNewSavings,
-      untouchedBankReserves,
-      projectedTotalWealth: untouchedBankReserves + netNewSavings,
-    };
-  }, [settings, debts]);
-
-  if (loading || !settings || !summary) {
+  if (error)
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-600">
-        <RefreshCw className="w-5 h-5 animate-spin mr-2" /> Loading Supabase ledger...
-      </div>
+      <main className="min-h-screen grid place-items-center p-6">
+        <div className="card max-w-md space-y-2">
+          <h1 className="text-xl">Can’t reach your ledger 🥺</h1>
+          <p className="text-sm soft">{error}</p>
+          <p className="text-sm">Check <code>.env.local</code>, then run <code>supabase_setup.sql</code> in the Supabase SQL Editor.</p>
+          <button className="btn" onClick={load}><RefreshCw className="w-4 h-4" /> Try again</button>
+        </div>
+      </main>
     );
-  }
+  if (loading || !settings || !plan)
+    return <main className="min-h-screen grid place-items-center"><p className="font-display text-lg"><RefreshCw className="inline w-5 h-5 animate-spin mr-2" />Counting your coins…</p></main>;
+
+  const cur = plan.cuts[plan.currentIdx];
+  const unpaid = debts.filter((d) => !d.is_paid);
+  const next = unpaid[0];
+  const debtsOnly = debts.filter((d) => d.kind === 'debt');
+  const debtTotal = debtsOnly.reduce((t, d) => t + n(d.amount) + n(d.unposted_buffer), 0);
+  const debtPaid = debtsOnly.filter((d) => d.is_paid).reduce((t, d) => t + n(d.amount) + n(d.unposted_buffer), 0);
+  const lastDebt = [...debtsOnly].reverse().find((d) => !d.is_paid);
+  const total = plan.reserves + plan.netNew;
+  const floatNow = plan.floats.reduce((t, f) => t + f.amount, 0);
+
+  const remainingBudget = cur ? CATS.reduce((t, c) => t + Math.max(0, cur.budget[c.key] - cur.actual[c.key]), 0) : 0;
+  const daysLeft = cur ? Math.max(1, daysBetween(today, cur.end)) : 1;
+
+  const [mood, msg] = plan.shortfalls.length
+    ? ['😰', `Heads up! You’re ${php(plan.shortfalls[0].amount)} short on ${fmtDate(plan.shortfalls[0].date)}.`]
+    : floatNow > 0
+      ? ['😅', `Tight but doable — I’ll float ${php(floatNow)} from savings and pay it back on payday.`]
+      : ['🥰', `Every bill is covered with ${php(plan.lowest?.amount ?? 0)} to spare. Proud of you!`];
 
   return (
-    <main className="min-h-screen bg-slate-50 text-slate-900 p-4 md:p-8">
+    <main className="min-h-screen p-4 md:p-8">
       <div className="max-w-6xl mx-auto space-y-6">
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-          <div>
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full">
-              <ShieldCheck className="w-3.5 h-3.5" /> Connected to Supabase Postgres
+        {needsMigration && (
+          <div className="card sm cream flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>
+              <b>Supabase v2 SQL update needed:</b> run <code>supabase_setup.sql</code> in your Supabase SQL Editor to enable Expense Tracking and saving new Setup fields.
             </span>
-            <h1 className="text-2xl font-bold mt-2">CutoffFlow PH — Debt & Savings Tracker</h1>
-            <p className="text-sm text-slate-500">
-              Nov 28, 2026 – Feb 28, 2027 • Salary-funded payoff with locked bank reserves
-            </p>
+            <button className="chip" onClick={load}><RefreshCw className="w-3.5 h-3.5" /> Re-check</button>
           </div>
-          <div className="text-left md:text-right bg-slate-900 text-white px-5 py-4 rounded-xl">
-            <p className="text-xs text-slate-400 uppercase tracking-wider">Projected End-of-Feb Total</p>
-            <p className="text-2xl font-bold text-emerald-400">
-              {php(summary.projectedTotalWealth)}
-            </p>
-            <p className="text-xs text-slate-300 mt-0.5">
-              {php(summary.untouchedBankReserves)} locked + {php(summary.netNewSavings)} new cash
-            </p>
+        )}
+        <header className="card pink flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="mascot" aria-hidden>🐷<b>{mood}</b></div>
+            <div className="space-y-1.5">
+              <h1 className="text-3xl leading-none">CutoffFlow PH</h1>
+              <p className="bubble">{msg}</p>
+            </div>
+          </div>
+          <div className="card sm cream md:text-right">
+            <p className="tiny font-bold">You’ll have by {fmtDate(settings.plan_end)}</p>
+            <p className="num text-2xl">{php(total)}</p>
+            <p className="tiny">{php(plan.reserves)} locked + {php(plan.netNew)} new savings</p>
           </div>
         </header>
 
-        <section className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>TOTAL INFLOW (+)</span>
-              <ArrowUpRight className="w-4 h-4 text-emerald-600" />
-            </div>
-            <p className="text-xl font-bold text-emerald-600 mt-2">+{php(summary.totalInflow)}</p>
-            <p className="text-xs text-slate-500 mt-1">
-              6 cutoffs ({php(summary.totalSalary)}) + {php(settings.cash_on_hand)} cash
-            </p>
+        <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="card blue">
+            <p className="tiny font-bold">Next up</p>
+            {next ? (
+              <>
+                <p className="num text-xl">{next.title}</p>
+                <p className="text-sm font-bold">
+                  {php(n(next.amount) + n(next.unposted_buffer))} ·{' '}
+                  {next.due_date < today ? `${daysBetween(next.due_date, today)} days overdue` : next.due_date === today ? 'due today' : `due in ${daysBetween(today, next.due_date)} days`}
+                </p>
+                <p className="tiny">Funded by {plan.fundedBy[next.id] >= 0 && plan.cuts[plan.fundedBy[next.id]] ? `${fmtDate(plan.cuts[plan.fundedBy[next.id]].date)} cutoff` : 'cash on hand'}</p>
+              </>
+            ) : <p className="num text-xl">Nothing due 🎉</p>}
           </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>TOTAL OUTFLOW (−)</span>
-              <ArrowDownRight className="w-4 h-4 text-rose-600" />
-            </div>
-            <p className="text-xl font-bold text-rose-600 mt-2">−{php(summary.totalOutflow)}</p>
-            <p className="text-xs text-slate-500 mt-1">
-              Household + Transpo + All Debts
-            </p>
+          <div className="card mint">
+            <p className="tiny font-bold">Safe to spend today ({cur ? `${fmtDate(cur.start)} cutoff` : 'no active cutoff'})</p>
+            <p className="num text-2xl">{php(remainingBudget / daysLeft)}</p>
+            <p className="tiny">{cur ? `${php(remainingBudget)} left over ${daysLeft} day${daysLeft > 1 ? 's' : ''}` : 'Adjust plan end date in Setup'}</p>
           </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>NET NEW CASH SAVED (+)</span>
-              <Wallet className="w-4 h-4 text-blue-600" />
-            </div>
-            <p
-              className={`text-xl font-bold mt-2 ${
-                summary.netNewSavings >= 0 ? 'text-blue-600' : 'text-rose-600'
-              }`}
-            >
-              {summary.netNewSavings >= 0 ? '+' : ''}
-              {php(summary.netNewSavings)}
-            </p>
-            <p className="text-xs text-slate-500 mt-1">Saved purely from salary surplus</p>
-          </div>
-
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>LOCKED BANK RESERVES</span>
-              <Lock className="w-4 h-4 text-amber-600" />
-            </div>
-            <p className="text-xl font-bold text-slate-900 mt-2">
-              {php(summary.untouchedBankReserves)}
-            </p>
-            <p className="text-xs text-slate-500 mt-1">100% Untouched through Feb 2027</p>
+          <div className="card lilac">
+            <p className="tiny font-bold">Debt-free date</p>
+            <p className="num text-xl">{lastDebt ? fmtDate(lastDebt.due_date) + ', ' + lastDebt.due_date.slice(0, 4) : 'You did it! 🎉'}</p>
+            <div className="bar my-1.5"><i style={{ width: `${debtTotal ? (debtPaid / debtTotal) * 100 : 100}%` }} /></div>
+            <p className="tiny">{php(debtPaid)} of {php(debtTotal)} debt paid</p>
           </div>
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="space-y-6">
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <h2 className="font-semibold text-base flex items-center gap-2">
-                <Lock className="w-4 h-4 text-amber-600" /> Untouched Bank Reserves
-              </h2>
-              <div className="space-y-3 text-sm">
-                <div className="flex justify-between p-3 bg-slate-50 rounded-xl">
-                  <div>
-                    <p className="font-medium">Bank 1 (Time Deposit)</p>
-                    <p className="text-xs text-slate-500">₱16,000 − ₱1,130 (2×₱565)</p>
-                  </div>
-                  <span className="font-semibold">{php(settings.bank1_td)}</span>
-                </div>
-                <div className="flex justify-between p-3 bg-slate-50 rounded-xl">
-                  <div>
-                    <p className="font-medium">Bank 2 (Savings)</p>
-                    <p className="text-xs text-slate-500">₱1,750 Nov 30 float repaid Dec 15</p>
-                  </div>
-                  <span className="font-semibold">{php(settings.bank2_savings)}</span>
-                </div>
-                <div className="flex justify-between p-3 bg-slate-50 rounded-xl">
-                  <div>
-                    <p className="font-medium">Bank 2 (Time Deposit)</p>
-                    <p className="text-xs text-slate-500">Matures Dec 14, 2026</p>
-                  </div>
-                  <span className="font-semibold">{php(settings.bank2_td)}</span>
-                </div>
-              </div>
-            </div>
+        {(plan.shortfalls.length > 0 || plan.floats.length > 0) && (
+          <section className="card cream space-y-2">
+            <h2 className="text-lg flex items-center gap-2"><AlertTriangle className="w-5 h-5" /> Plan notes</h2>
+            {plan.shortfalls.map((s, i) => (
+              <p key={i} className="text-sm"><b>{fmtDate(s.date)} · {s.title}</b> is {php(s.amount)} short even after floating savings. Trim about {php(s.fix)} from each cutoff before then, or move the due date.</p>
+            ))}
+            {plan.floats.map((f, i) => (
+              <p key={i} className="text-sm"><HandCoins className="inline w-4 h-4 mr-1" />On {fmtDate(f.date)} borrow {php(f.amount)} from Bank 2 savings{f.repayDate ? `, repaid ${fmtDate(f.repayDate)}` : ', repay on your next payday'}.</p>
+            ))}
+            {plan.lowest && plan.shortfalls.length === 0 && <p className="tiny">Tightest moment: {php(plan.lowest.amount)} left on {fmtDate(plan.lowest.date)}.</p>}
+          </section>
+        )}
 
-            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-              <h2 className="font-semibold text-base">Cutoff Allocations (Auto-Saved)</h2>
-              <div className="space-y-4 text-sm">
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span className="text-slate-600">Household Share / Cutoff (−)</span>
-                    <span className="font-semibold">−{php(settings.household_per_cutoff)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={6000}
-                    step={100}
-                    value={settings.household_per_cutoff}
-                    onChange={(e) =>
-                      updateAllowance('household_per_cutoff', Number(e.target.value))
-                    }
-                    className="w-full accent-blue-600"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex justify-between mb-1">
-                    <span className="text-slate-600">Work Transpo & Meals / Cutoff (−)</span>
-                    <span className="font-semibold">−{php(settings.transpo_per_cutoff)}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={500}
-                    max={4000}
-                    step={100}
-                    value={settings.transpo_per_cutoff}
-                    onChange={(e) =>
-                      updateAllowance('transpo_per_cutoff', Number(e.target.value))
-                    }
-                    className="w-full accent-blue-600"
-                  />
-                </div>
-              </div>
+        <section>
+          <h2 className="text-xl mb-2">Cutoff roadmap</h2>
+          <div className="roadmap">
+            <div className="card sm cream">
+              <p className="num text-lg">Starting cash</p>
+              <div className="row"><span>In hand today</span><b>{php(n(settings.cash_on_hand))}</b></div>
+              {debts.filter((d) => plan.fundedBy[d.id] === -1).map((d) => (
+                <div key={d.id} className={`row bill ${d.is_paid ? 'soft line-through' : ''}`}><span>{d.title}</span><b>−{php(n(d.amount) + n(d.unposted_buffer))}</b></div>
+              ))}
             </div>
+            {plan.cuts.map((c, i) => {
+              const items = debts.filter((d) => plan.fundedBy[d.id] === i);
+              const tone = c.endWallet < 0 ? 'pink' : c.borrowed > 0 ? 'cream' : 'mint';
+              return (
+                <div key={c.date} className={`card sm ${tone}`}>
+                  <div className="flex items-center justify-between">
+                    <p className="num text-lg">{fmtDate(c.date)} cutoff</p>
+                    {i === plan.currentIdx && <span className="chip">now</span>}
+                  </div>
+                  <div className="row"><span>Salary</span><b>+{php(n(settings.salary_per_cutoff))}</b></div>
+                  <div className="row"><span>{c.status === 'future' ? 'Spending plan' : 'Spending (plan or actual)'}</span><b>−{php(c.spend)}</b></div>
+                  {c.repaid > 0 && <div className="row"><span>Savings float repaid</span><b>−{php(c.repaid)}</b></div>}
+                  {items.map((d) => (
+                    <div key={d.id} className={`row bill ${d.is_paid ? 'soft line-through' : ''}`}><span>{d.title} <span className="tiny">({fmtDate(d.due_date)})</span></span><b>−{php(n(d.amount) + n(d.unposted_buffer))}</b></div>
+                  ))}
+                  {c.borrowed > 0 && <div className="row"><span>Float from savings</span><b>+{php(c.borrowed)}</b></div>}
+                  <div className="row bill"><span>Left after</span><b className={c.endWallet < 0 ? 'neg' : 'pos'}>{php(c.endWallet)}</b></div>
+                </div>
+              );
+            })}
           </div>
+        </section>
 
-          <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="font-semibold text-lg">Scheduled Debts & Monthly 28th Bills</h2>
-                <p className="text-xs text-slate-500">
-                  Paid: {php(summary.paidDebts)} • Remaining: {php(summary.remainingDebts)}
-                </p>
-              </div>
-              <span className="text-sm font-semibold text-rose-600 bg-rose-50 px-3 py-1 rounded-full">
-                Total Outflow: −{php(summary.totalDebts)}
-              </span>
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {debts.map((debt) => {
-                const totalItem = Number(debt.amount) + Number(debt.unposted_buffer);
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="card space-y-4">
+            <h2 className="text-xl">Spending this cutoff <span className="tiny soft">{cur ? `${fmtDate(cur.start)} – ${fmtDate(cur.end)}` : 'no active cutoff'}</span></h2>
+            <div className="space-y-2.5">
+              {CATS.map((c) => {
+                const b = cur ? cur.budget[c.key] : n(c.field ? settings[c.field] : 0);
+                const a = cur ? cur.actual[c.key] : 0;
                 return (
-                  <div
-                    key={debt.id}
-                    className="py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/70 px-2 rounded-xl transition"
-                  >
-                    <button
-                      onClick={() => toggleDebtPaid(debt)}
-                      className="flex items-start gap-3 text-left flex-1"
-                    >
-                      {debt.is_paid ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600 mt-0.5 shrink-0" />
-                      ) : (
-                        <Circle className="w-5 h-5 text-slate-300 mt-0.5 shrink-0" />
-                      )}
-                      <div>
-                        <p
-                          className={`font-medium text-sm ${
-                            debt.is_paid ? 'line-through text-slate-400' : 'text-slate-900'
-                          }`}
-                        >
-                          {debt.title}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Due: <span className="font-medium">{debt.due_date}</span> • Source:{' '}
-                          {debt.cutoff_source}
-                        </p>
-                      </div>
-                    </button>
-
-                    <div className="flex items-center gap-3">
-                      <span
-                        className={`text-sm font-semibold ${
-                          debt.is_paid ? 'text-emerald-600' : 'text-rose-600'
-                        }`}
-                      >
-                        −{php(totalItem)}
-                      </span>
-                      <button
-                        onClick={() => deleteDebt(debt.id)}
-                        className="text-slate-400 hover:text-rose-600 p-1"
-                        title="Delete bill"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                  <div key={c.key}>
+                    <div className="flex justify-between text-sm font-bold"><span>{c.emoji} {c.label}</span><span className={a > b ? 'neg' : ''}>{php(a)} / {php(b)}</span></div>
+                    <div className={`bar ${a > b ? 'over' : ''}`}><i style={{ width: `${b ? Math.min(100, (a / b) * 100) : a ? 100 : 0}%` }} /></div>
                   </div>
                 );
               })}
             </div>
-
-            <form
-              onSubmit={addDebt}
-              className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-4 gap-2"
-            >
-              <input
-                type="text"
-                placeholder="Bill / Debt name"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                className="border border-slate-200 rounded-xl px-3 py-2 text-sm"
-                required
-              />
-              <input
-                type="date"
-                value={newDueDate}
-                onChange={(e) => setNewDueDate(e.target.value)}
-                className="border border-slate-200 rounded-xl px-3 py-2 text-sm"
-                required
-              />
-              <input
-                type="number"
-                step="0.01"
-                placeholder="Amount (₱)"
-                value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                className="border border-slate-200 rounded-xl px-3 py-2 text-sm"
-                required
-              />
-              <button
-                type="submit"
-                disabled={saving}
-                className="bg-slate-900 hover:bg-slate-800 text-white rounded-xl px-4 py-2 text-sm font-medium flex items-center justify-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" /> Add Bill
-              </button>
+            <form onSubmit={addExpense} className="space-y-2 pt-3 border-t-2 border-dashed border-pink-200">
+              <div className="flex flex-wrap gap-1.5">
+                {CATS.map((c) => (
+                  <button type="button" key={c.key} className={`chip ${exp.cat === c.key ? 'on' : ''}`} aria-pressed={exp.cat === c.key} onClick={() => setExp({ ...exp, cat: c.key })}>{c.emoji} {c.label}</button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <input className="inp" type="number" step="0.01" min="0.01" placeholder="₱ Amount" aria-label="Amount" required value={exp.amount} onChange={(e) => setExp({ ...exp, amount: e.target.value })} />
+                <input className="inp" type="text" placeholder="What for?" aria-label="Note" value={exp.note} onChange={(e) => setExp({ ...exp, note: e.target.value })} />
+                <input className="inp" type="date" aria-label="Date" required value={exp.date} onChange={(e) => setExp({ ...exp, date: e.target.value })} />
+                <button className="btn" type="submit"><Plus className="w-4 h-4" /> Log it</button>
+              </div>
             </form>
-          </div>
+            <div className="divide">
+              {expenses.length === 0 && <p className="text-sm soft py-2">No expenses yet. Log your first coffee ☕</p>}
+              {expenses.slice(0, 8).map((x) => {
+                const c = CATS.find((k) => k.key === x.category) ?? CATS[3];
+                return (
+                  <div key={x.id} className="flex items-center justify-between py-1.5 text-sm">
+                    <span>{c.emoji} <b>{x.note || c.label}</b> <span className="tiny soft">{fmtDate(x.spent_on)}</span></span>
+                    <span className="flex items-center gap-1"><b>−{php(n(x.amount))}</b>
+                      <button className="icon-btn" aria-label="Delete expense" onClick={() => delExpense(x.id)}><Trash2 className="w-4 h-4" /></button></span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="card space-y-4">
+            <div>
+              <h2 className="text-xl">Bills & debts</h2>
+              <p className="tiny soft">Paid {php(debts.filter((d) => d.is_paid).reduce((t, d) => t + n(d.amount) + n(d.unposted_buffer), 0))} · Still to pay {php(plan.unpaidTotal)}</p>
+            </div>
+            <div className="divide">
+              {debts.map((d) => {
+                const f = plan.fundedBy[d.id];
+                const overdue = !d.is_paid && d.due_date < today;
+                return (
+                  <div key={d.id} className="flex items-center gap-2 py-2">
+                    <button className="icon-btn" aria-label={d.is_paid ? 'Mark unpaid' : 'Mark paid'} onClick={() => togglePaid(d)}>
+                      <span className={`grid place-items-center w-6 h-6 rounded-full border-2 border-[var(--ink)] ${d.is_paid ? 'bg-[var(--matcha)]' : 'bg-white'}`}>{d.is_paid && <Check className="w-4 h-4" />}</span>
+                    </button>
+                    <div className="flex-1 min-w-0">
+                      <p className={`text-sm font-bold truncate ${d.is_paid ? 'line-through soft' : ''}`}>{d.title}</p>
+                      <p className="tiny soft flex flex-wrap gap-1 items-center">
+                        <span className="chip">{d.kind === 'debt' ? '💳 debt' : '🧾 bill'}</span>
+                        {overdue && <span className="chip pink">overdue</span>}
+                        due {fmtDate(d.due_date)} · from {f >= 0 && plan.cuts[f] ? `${fmtDate(plan.cuts[f].date)} cutoff` : 'cash on hand'}
+                      </p>
+                    </div>
+                    <b className={`text-sm ${d.is_paid ? 'pos' : 'neg'}`}>−{php(n(d.amount) + n(d.unposted_buffer))}</b>
+                    <button className="icon-btn" aria-label="Edit amount" onClick={() => editAmount(d)}><Pencil className="w-4 h-4" /></button>
+                    <button className="icon-btn" aria-label="Delete" onClick={() => delDebt(d.id)}><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                );
+              })}
+            </div>
+            <form onSubmit={addBill} className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-3 border-t-2 border-dashed border-pink-200">
+              <input className="inp col-span-2 sm:col-span-3" placeholder="Bill or debt name" aria-label="Name" required value={bill.title} onChange={(e) => setBill({ ...bill, title: e.target.value })} />
+              <input className="inp" type="date" aria-label="Due date" required value={bill.due} onChange={(e) => setBill({ ...bill, due: e.target.value })} />
+              <input className="inp" type="number" step="0.01" min="0" placeholder="₱ Amount" aria-label="Amount" required value={bill.amount} onChange={(e) => setBill({ ...bill, amount: e.target.value })} />
+              <input className="inp" type="number" step="0.01" min="0" placeholder="₱ Buffer (opt.)" aria-label="Unposted buffer" value={bill.buffer} onChange={(e) => setBill({ ...bill, buffer: e.target.value })} />
+              <select className="inp" aria-label="Type" value={bill.kind} onChange={(e) => setBill({ ...bill, kind: e.target.value as 'debt' | 'bill' })}>
+                <option value="debt">💳 Debt</option><option value="bill">🧾 Monthly bill</option>
+              </select>
+              <button className="btn col-span-1 sm:col-span-2" type="submit"><Plus className="w-4 h-4" /> Add to plan</button>
+            </form>
+          </section>
         </div>
+
+        <section className="card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xl flex items-center gap-2"><PiggyBank className="w-5 h-5" /> Setup</h2>
+            <span className="chip"><Lock className="w-3 h-3" /> Reserves {php(plan.reserves)} stay untouched, except Bank 2 savings as a float</span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Money label="Salary per cutoff" value={n(settings.salary_per_cutoff)} onCommit={(v) => setSetting('salary_per_cutoff', v)} />
+            <Money label="Cash on hand today" value={n(settings.cash_on_hand)} onCommit={(v) => setSetting('cash_on_hand', v)} />
+            <Money label="Bank 1 time deposit" value={n(settings.bank1_td)} onCommit={(v) => setSetting('bank1_td', v)} />
+            <Money label="Bank 2 savings (float)" value={n(settings.bank2_savings)} onCommit={(v) => setSetting('bank2_savings', v)} />
+            <Money label="Bank 2 time deposit" value={n(settings.bank2_td)} onCommit={(v) => setSetting('bank2_td', v)} />
+            <Money label="1st payday (day)" value={n(settings.pay_day_1)} onCommit={(v) => setSetting('pay_day_1', Math.min(31, Math.max(1, v)))} />
+            <Money label="2nd payday (day)" value={n(settings.pay_day_2)} onCommit={(v) => setSetting('pay_day_2', Math.min(31, Math.max(1, v)))} />
+            <label className="field">Plan ends
+              <input type="date" value={settings.plan_end} onChange={(e) => e.target.value && setSetting('plan_end', e.target.value)} />
+            </label>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {CATS.filter((c) => c.field).map((c) => (
+              <label key={c.key} className="block text-sm font-bold">
+                <span className="flex justify-between">{c.emoji} {c.label} per cutoff <span>{php(n(settings[c.field!]))}</span></span>
+                <input type="range" min={0} max={6000} step={100} value={n(settings[c.field!])} onChange={(e) => setSetting(c.field!, Number(e.target.value), 200)} />
+              </label>
+            ))}
+          </div>
+        </section>
       </div>
+      {toast && <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 card sm cream font-bold">{toast}</div>}
     </main>
   );
 }
