@@ -57,8 +57,7 @@ ALTER TABLE extra_income
 ALTER TABLE goals
   ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS target NUMERIC(12,2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS saved NUMERIC(12,2) NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+  ADD COLUMN IF NOT EXISTS saved NUMERIC(12,2) NOT NULL DEFAULT 0;
 
 -- Ownership + Row Level Security: every row belongs to one signed-in user and only they can touch it.
 DO $$
@@ -77,14 +76,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS budget_settings_one_per_user ON budget_setting
 
 -- ------------------------------------------------------------------
 -- Upgrading from v1/v2? Your old rows have no owner yet, so nobody can see them.
--- After you create your account on the website, run this ONCE with your email:
+-- After you create your account (Authentication > Users, or sign up on the site), run this ONCE
+-- with your email. It claims every ownerless row in all five tables, and it is all-or-nothing:
+-- if anything fails, nothing changes.
 --
-DO $$ DECLARE uid UUID := (SELECT id FROM auth.users WHERE email = 'you@example.com');
-BEGIN
-  IF uid IS NOT NULL THEN
-    UPDATE budget_settings SET user_id = uid WHERE user_id IS NULL;
-    UPDATE debts           SET user_id = uid WHERE user_id IS NULL;
-    UPDATE expenses        SET user_id = uid WHERE user_id IS NULL;
-  END IF;
-END $$;
+-- DO $$
+-- DECLARE uid UUID := (SELECT id FROM auth.users WHERE email = 'you@example.com');
+-- BEGIN
+--   IF uid IS NULL THEN RAISE EXCEPTION 'No account with that email yet. Create it first.'; END IF;
+--   -- The app creates an empty settings row on first login. Replace it with your old one.
+--   IF EXISTS (SELECT 1 FROM budget_settings WHERE user_id IS NULL) THEN
+--     DELETE FROM budget_settings WHERE user_id = uid;
+--     UPDATE budget_settings SET user_id = uid
+--       WHERE id = (SELECT id FROM budget_settings WHERE user_id IS NULL ORDER BY updated_at DESC NULLS LAST LIMIT 1);
+--   END IF;
+--   UPDATE debts        SET user_id = uid WHERE user_id IS NULL;
+--   UPDATE expenses     SET user_id = uid WHERE user_id IS NULL;
+--   UPDATE extra_income SET user_id = uid WHERE user_id IS NULL;
+--   UPDATE goals        SET user_id = uid WHERE user_id IS NULL;
+-- END $$;
 -- ------------------------------------------------------------------

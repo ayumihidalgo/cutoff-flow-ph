@@ -26,7 +26,7 @@ export async function POST(req: Request) {
   // 1. Only signed-in users may use the API key.
   const token = req.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   if (!token) return json({ error: 'Please sign in again.' }, 401);
-  const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)!, { auth: { persistSession: false, autoRefreshToken: false } });
+  const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, (process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)!, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: u, error: authErr } = await sb.auth.getUser(token);
   if (authErr || !u.user) return json({ error: 'Please sign in again.' }, 401);
 

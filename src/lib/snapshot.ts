@@ -27,7 +27,7 @@ export interface SnapshotInput {
 export function buildSnapshot(i: SnapshotInput) {
   const { s, plan, today } = i;
   const tot = (d: DebtItem) => n(d.amount) + n(d.unposted_buffer);
-  const fundedBy = (d: DebtItem) => (plan.fundedBy[d.id] >= 0 && plan.cuts[plan.fundedBy[d.id]] ? plan.cuts[plan.fundedBy[d.id]].date : 'cash on hand');
+  const fundedBy = (d: DebtItem) => (plan.fundedBy[d.id] >= 0 ? plan.cuts[plan.fundedBy[d.id]].date : 'cash on hand');
   const cur = plan.cuts[plan.currentIdx];
 
   const item = (d: DebtItem) => ({

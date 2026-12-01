@@ -49,12 +49,8 @@ export const php = (v: number) =>
 export const toISO = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
-export const fmtDate = (s: string) => {
-  if (!s) return '—';
-  const d = new Date(s + 'T00:00:00');
-  if (isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
-};
+export const fmtDate = (s: string) =>
+  new Date(s + 'T00:00:00').toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
 
 export interface Cutoff {
   date: string;
