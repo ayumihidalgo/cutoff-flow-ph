@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 import Assistant from '@/components/Assistant';
 import { buildSnapshot } from '@/lib/snapshot';
 import { CashLine, Donut } from '@/components/Charts';
+import { SETTING_KEYS, type Proposal } from '@/lib/proposal';
 import {
   BudgetSettings, CATS, CatKey, Cutoff, DebtItem, Expense, ExtraIncome, Goal,
   buildPlan, daysBetween, fmtDate, n, php, toISO,
@@ -188,6 +189,47 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
       set((p) => (SORT[table] ? [...p, row].sort(SORT[table]) : [...p, row]));
       say('Restored ✨');
     });
+  };
+  // The assistant only PROPOSES; this runs when the user taps Apply, with their own signed-in session.
+  const applyProposal = async (p: Proposal): Promise<{ ok: boolean; note: string }> => {
+    if (!s) return { ok: false, note: 'Your plan is still loading. Try again in a moment.' };
+    const done: string[] = [], failed: string[] = [], skipped: string[] = [];
+    const entries = Object.entries(p.settings ?? {});
+    if (entries.length) {
+      const { error: er } = await supabase.from('budget_settings').update({ ...p.settings, updated_at: new Date().toISOString() }).eq('id', s.id);
+      if (er) failed.push('settings'); else { setS((cur) => (cur ? { ...cur, ...p.settings } : cur)); done.push(`${entries.length} setting${entries.length > 1 ? 's' : ''} updated`); }
+    }
+    if (p.bills?.length) {
+      const have = new Set(debts.map((d) => `${d.title.trim().toLowerCase()}|${d.due_date}`));
+      const rows = p.bills.filter((b) => !have.has(`${b.title.trim().toLowerCase()}|${b.due_date}`));
+      if (p.bills.length > rows.length) skipped.push(`${p.bills.length - rows.length} bill${p.bills.length - rows.length > 1 ? 's' : ''} already there`);
+      if (rows.length) {
+        const { data, error: er } = await supabase.from('debts').insert(rows).select();
+        if (er || !data) failed.push('bills'); else { setDebts((cur) => [...cur, ...data].sort((a, b) => a.due_date.localeCompare(b.due_date))); done.push(`${rows.length} bill${rows.length > 1 ? 's' : ''} added`); }
+      }
+    }
+    if (p.income?.length) {
+      const have = new Set(extras.map((x) => `${x.received_on}|${n(x.amount)}|${(x.source ?? '').toLowerCase()}`));
+      const rows = p.income.filter((x) => !have.has(`${x.received_on}|${x.amount}|${x.source.toLowerCase()}`));
+      if (p.income.length > rows.length) skipped.push('some income already there');
+      if (rows.length) {
+        const { data, error: er } = await supabase.from('extra_income').insert(rows).select();
+        if (er || !data) failed.push('extra income'); else { setExtras((cur) => [...cur, ...data].sort((a, b) => a.received_on.localeCompare(b.received_on))); done.push(`${rows.length} income entr${rows.length > 1 ? 'ies' : 'y'} added`); }
+      }
+    }
+    if (p.goals?.length) {
+      const have = new Set(goals.map((g) => g.name.trim().toLowerCase()));
+      const rows = p.goals.filter((g) => !have.has(g.name.trim().toLowerCase()));
+      if (p.goals.length > rows.length) skipped.push('some goals already there');
+      if (rows.length) {
+        const { data, error: er } = await supabase.from('goals').insert(rows).select();
+        if (er || !data) failed.push('goals'); else { setGoals((cur) => [...cur, ...data]); done.push(`${rows.length} goal${rows.length > 1 ? 's' : ''} added`); }
+      }
+    }
+    if (done.length) say('Plan updated ✨');
+    const note = [done.join(', '), skipped.length ? `Skipped: ${skipped.join(', ')}.` : ''].filter(Boolean).join('. ');
+    if (failed.length) return { ok: false, note: `${done.length ? done.join(', ') + '. ' : ''}Could not save: ${failed.join(', ')}. You can tap Try again (items already saved won’t be duplicated).` };
+    return { ok: true, note: note || 'Everything was already up to date.' };
   };
   const addExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -593,7 +635,7 @@ export default function Dashboard({ email, onSignOut }: { email: string; onSignO
           </form>
         </div>
       )}
-      <Assistant open={chat} setOpen={setChat} tab={tab} tabLabel={TABS.find((t) => t[0] === tab)?.[1] ?? 'Overview'}
+      <Assistant open={chat} setOpen={setChat} onApply={applyProposal} settingsNow={Object.fromEntries(SETTING_KEYS.map((k) => [k, n(s[k])]))} tab={tab} tabLabel={TABS.find((t) => t[0] === tab)?.[1] ?? 'Overview'}
         getSnapshot={() => buildSnapshot({
           s, debts, expenses, extras, goals, plan, today, tabLabel: TABS.find((t) => t[0] === tab)?.[1] ?? 'Overview',
           status: { label, message: msg }, remaining, daysLeft, safe, debtTotal, debtPaid,

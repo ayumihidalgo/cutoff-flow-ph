@@ -272,3 +272,12 @@ button.chip:hover:not(.on){border-color:#f6c3d3;transform:translateY(-1px)}
   .toast{bottom:calc(92px + env(safe-area-inset-bottom,0px))}
 }
 @media(max-width:560px){.donut{grid-template-columns:minmax(0,1fr);justify-items:center}.donut svg{max-width:190px}.donut .legend{width:100%}}
+
+/* assistant: plan proposal card */
+.proposal{align-self:stretch;border:1px solid #f6c3d3;background:linear-gradient(135deg,var(--chip),var(--card));border-radius:16px;padding:12px 14px;margin:2px 0 8px;display:grid;gap:8px;font-size:.86rem}
+.proposal .p-sec{display:grid;gap:4px}
+.proposal .p-row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:3px 0;border-bottom:1px dashed var(--line)}
+.proposal .p-row span{min-width:0;overflow-wrap:anywhere}
+.proposal .p-row b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.proposal .p-actions{display:flex;gap:8px;flex-wrap:wrap}
+.proposal .p-done{margin:2px 0 0;font-weight:600}

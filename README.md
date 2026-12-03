@@ -22,7 +22,8 @@ The ✨ Ask button explains the user's current plan and answers questions about 
 - The key stays on the server. `/api/assistant` only answers signed-in users and allows 20 questions per user per 10 minutes (best effort, per server instance).
 - Free-tier limits are shared by everyone using your key and can change; when they are hit, the assistant shows a "busy, try again" message and the rest of the app is unaffected.
 - Privacy: for each question, a summary of the user's plan (numbers, bill names, recent expense notes) and the chat so far is sent to the Gemini API. **On Google's free tier, this content may be used to improve Google's products**; the paid tier does not do that. Nothing is saved by this app. Mention this to anyone you share the app with, and consider the paid tier if you invite other people.
-- The assistant is read-only and is not financial advice. If you add or change features, update `src/lib/assistant-kb.ts` so it keeps describing them correctly.
+- **Set up your plan by chatting:** the user can say "Help me set up my plan" and describe their salary, paydays, cash, bills, extra income and goals. The assistant asks for anything missing, then shows a preview card (settings are shown as old → new). **Nothing is saved until the user taps "Apply to my plan".** The AI never writes to the database itself: the server checks and cleans its suggestion (`src/lib/proposal.ts`: numbers, dates, sizes, max 30 bills), and Apply saves through the user's own signed-in session, so your row-level security rules still apply. It only updates the Settings values shown on the card, adds bills/income/goals (skipping duplicates), and never deletes anything or touches plan dates.
+- The assistant is not financial advice. If you add or change features, update `src/lib/assistant-kb.ts` so it keeps describing them correctly.
 - Without the key, the app works normally and the assistant shows a friendly "not set up" message.
 
 ## 5. What's new in v7

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { SYSTEM_PROMPT } from '@/lib/assistant-kb';
+import { extractProposal } from '@/lib/proposal';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -62,7 +63,7 @@ export async function POST(req: Request) {
     },
     contents: messages.map((m) => ({ role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] })),
     // Gemini 2.5/3 models count hidden "thinking" tokens toward this limit, so it is generous.
-    generationConfig: { maxOutputTokens: 3000, temperature: 0.4 },
+    generationConfig: { maxOutputTokens: 4000, temperature: 0.4 },
   });
 
   let lastStatus = 0;
@@ -88,7 +89,10 @@ export async function POST(req: Request) {
       const parts: { text?: string; thought?: boolean }[] = out?.candidates?.[0]?.content?.parts ?? [];
       const reply = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join('\n').trim();
       if (!reply) { console.error('assistant empty reply', model, out?.candidates?.[0]?.finishReason ?? out?.promptFeedback?.blockReason); continue; }
-      return json({ reply });
+      // A plan proposal travels as a separate, validated field. The AI cannot save anything itself.
+      const { text, proposal } = extractProposal(reply);
+      if (!text && !proposal) continue;
+      return json({ reply: text || 'Here is what I suggest. Review it and tap Apply if it looks right.', proposal });
     } catch (e) {
       timedOut = e instanceof Error && e.name === 'AbortError';
       console.error('assistant error', model, timedOut ? 'timeout' : 'network');
